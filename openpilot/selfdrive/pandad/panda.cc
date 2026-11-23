@@ -13,7 +13,7 @@
 const bool PANDAD_MAXOUT = getenv("PANDAD_MAXOUT") != nullptr;
 
 Panda::Panda(std::string serial) {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
   handle = std::make_unique<PandaUsbHandle>(serial);
   LOGW("connected to %s over USB", serial.c_str());
 #else
@@ -39,7 +39,7 @@ std::string Panda::hw_serial() {
 }
 
 std::vector<std::string> Panda::list() {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
   return PandaUsbHandle::list();
 #else
   return PandaSpiHandle::list();

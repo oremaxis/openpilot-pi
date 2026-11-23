@@ -63,6 +63,7 @@ class Camera:
     if not self.cap.isOpened():
       raise RuntimeError(f"Failed to open {self.cam_type_state} camera {camera_id}")
 
+    self.cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*'MJPG'))
     self.cap.set(cv.CAP_PROP_FRAME_WIDTH, 1280.0)
     self.cap.set(cv.CAP_PROP_FRAME_HEIGHT, 720.0)
     self.cap.set(cv.CAP_PROP_FPS, 25.0)

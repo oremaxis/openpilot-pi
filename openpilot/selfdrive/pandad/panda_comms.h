@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 #include <libusb-1.0/libusb.h>
 #else
 #include <linux/spi/spidev.h>
@@ -15,7 +15,7 @@
 
 #define TIMEOUT 0
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 constexpr unsigned int PANDA_COMMS_TIMEOUT = 15000;
 constexpr unsigned int PANDA_COMMS_RECV_TIMEOUT = 10;
 #else
@@ -40,7 +40,7 @@ public:
   virtual int bulk_read(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout=PANDA_COMMS_RECV_TIMEOUT) = 0;
 };
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 class PandaUsbHandle : public PandaCommsHandle {
 public:
   PandaUsbHandle(std::string serial);

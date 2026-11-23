@@ -10,16 +10,18 @@ if arch == "Darwin":
   libs = [common, messaging, 'pthread']
   panda = panda_env.Library('panda', ['panda.cc', 'panda_comms.cc'])
 
-  panda_env.Program('pandad', ['main.cc', 'pandad.cc', 'panda_safety.cc'], LIBS=[panda] + libs + ['usb-1.0'])
+  panda_panda_env.Program('pandad', ['main.cc', 'pandad.cc', 'panda_safety.cc'], LIBS=[panda] + libs + ['usb-1.0'])
 
   if GetOption('extras'):
     panda_env.Program('tests/test_pandad_canprotocol', ['tests/test_pandad_canprotocol.cc'], LIBS=[panda] + libs + ['usb-1.0'])
     panda_env.Program('tests/test_pandad_usb_transport', ['tests/test_pandad_usb_transport.cc'], LIBS=[panda] + libs + ['usb-1.0'])
 else:
   libs = [common, messaging, 'pthread']
-  panda = env.Library('panda', ['panda.cc', 'spi.cc'])
+  panda_env = env.Clone()
+  panda_env['LIBPATH'] += ['/usr/lib/aarch64-linux-gnu']
+  panda = panda_env.Library('panda', ['panda.cc', 'panda_comms.cc'])
 
-  env.Program('pandad', ['main.cc', 'pandad.cc', 'panda_safety.cc'], LIBS=[panda] + libs)
+  panda_env.Program('pandad', ['main.cc', 'pandad.cc', 'panda_safety.cc'], LIBS=[panda] + libs + ['usb-1.0'])
 
   if GetOption('extras'):
     env.Program('tests/test_pandad_canprotocol', ['tests/test_pandad_canprotocol.cc'], LIBS=[panda] + libs)
