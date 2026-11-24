@@ -28,7 +28,8 @@ class ModelState:
 
   def __init__(self, cam_w: int, cam_h: int):
     jits = load_oob(MODEL_PKL_PATH)
-    self.DEV = jits['input_specs']['input_img'][2]
+    self.FRAME_DEV = jits['input_specs']['input_img'][2]
+    self.DEV = os.getenv('MODEL_DEVICE', self.FRAME_DEV)
     self.input_shapes = jits['metadata']['input_shapes']
     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
 
@@ -43,9 +44,28 @@ class ModelState:
     self.calib_host = Tensor(self.numpy_inputs['calib'], device='NPY')._buffer()
     self._blob_cache : dict[int, Tensor] = {}
     self.model_run = jits['run']
-    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
+    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=self.DEV).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     with open(MODELS_DIR / f'dm_warp_{cam_w}x{cam_h}_tinygrad.pkl', "rb") as f:
       self.image_warp = pickle.load(f)['run']
+    if self.DEV != self.FRAME_DEV:
+      # if the warp artifact was captured for another device, try to retarget it;
+      # a warp already captured for self.DEV needs neither step
+      try:
+        from tinygrad import Context
+        from tinygrad.engine.realize import lower_and_compile
+        with Context(DEV=self.DEV):
+          self.image_warp.captured._linear = lower_and_compile(self.image_warp.captured._linear)
+      except Exception:
+        pass
+    # CPU device strings alias ('CPU' vs 'CPU:CLANG'); align both jits' expected
+    # input devices to self.DEV so the captured checks accept our tensors
+    for jit in (self.image_warp, self.model_run):
+      try:
+        jit.captured.expected_input_info = [
+          (u, shp, dt, dv if dv == 'NPY' else self.DEV) for (u, shp, dt, dv) in jit.captured.expected_input_info
+        ]
+      except Exception:
+        pass
 
   def run(self, buf: VisionBuf, calib: np.ndarray, transform: np.ndarray) -> tuple[np.ndarray, float]:
     self.numpy_inputs['calib'][0,:] = calib
@@ -59,7 +79,7 @@ class ModelState:
       self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_params[3],), dtype='uint8', device=self.DEV)
 
     self.warp_inputs_np['transform'][:] = transform[:]
-    self.tensor_inputs['input_img'] = self.image_warp(input_frame=self._blob_cache[ptr], M_inv=self.warp_inputs['transform'])
+    self.tensor_inputs['input_img'] = self.image_warp(input_frame=self._blob_cache[ptr], M_inv=self.warp_inputs['transform']).to(self.DEV)
 
     self.model_run(output_buffers=self.outputs, **self.tensor_inputs)
     output = self.outputs['outputs'].numpy().astype(np.float32).reshape(-1)

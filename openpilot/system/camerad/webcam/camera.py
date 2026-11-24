@@ -15,6 +15,9 @@ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
 
 NEXIGO_N60 = 'NexiGo N60 FHD Webcam'
+
+_SHARED_OWNERS = {}
+_SHARED_LOCK = threading.Lock()
 W = 1280
 H = 720
 NATIVE_FRAME_SIZE = 16 + W * H * 3 // 2
@@ -33,15 +36,30 @@ class Camera:
     self.cap = None
     self.capture_process = None
     self.macos_backend = None
+    self.device_uid = None
+    self.shared_owner = None
 
     if platform.system() == 'Darwin':
-      if camera_id != NEXIGO_N60:
+      name, _, uid = camera_id.partition('|')
+      if name != NEXIGO_N60:
         raise RuntimeError(f"macOS webcam must be {NEXIGO_N60}, got {camera_id}")
+      self.device_uid = uid or None
       self.macos_backend = os.getenv('WEBCAM_BACKEND', 'native')
       if self.macos_backend not in ('native', 'ffmpeg'):
         raise RuntimeError(f"Invalid WEBCAM_BACKEND: {self.macos_backend}")
       if self.macos_backend == 'native':
-        self.open_macos_camera()
+        key = self.device_uid or NEXIGO_N60
+        with _SHARED_LOCK:
+          owner = _SHARED_OWNERS.get(key)
+          if owner is None:
+            _SHARED_OWNERS[key] = self
+          else:
+            self.shared_owner = owner
+        if self.shared_owner is None:
+          self.open_macos_camera()
+        else:
+          self.W = W
+          self.H = H
       else:
         self.open_ffmpeg_camera()
     else:
@@ -78,7 +96,11 @@ class Camera:
     helper = Path(__file__).with_name('macos')
     if not helper.is_file():
       raise RuntimeError('Build the macOS webcam helper with scons --minimal first')
-    self.capture_process = subprocess.Popen([str(helper)], stdout=subprocess.PIPE)
+    env = None
+    if self.device_uid:
+      env = dict(os.environ)
+      env['WEBCAM_UID'] = self.device_uid
+    self.capture_process = subprocess.Popen([str(helper)], stdout=subprocess.PIPE, env=env)
     self.W = W
     self.H = H
 
@@ -133,6 +155,9 @@ class Camera:
 
   def capture_frames(self):
     try:
+      if self.shared_owner is not None:
+        self.mirror_shared_frames()
+        return
       while True:
         if self.capture_process is not None:
           yuv, sof, eof = self.read_macos_frame()
@@ -152,6 +177,26 @@ class Camera:
         self.capture_error = e
     finally:
       self.close()
+
+  def mirror_shared_frames(self):
+    owner = self.shared_owner
+    last_owner_id = -1
+    deadline = time.monotonic() + 5
+    while True:
+      if owner.capture_error is not None:
+        raise RuntimeError(f"{self.cam_type_state} shared capture stopped") from owner.capture_error
+      with owner.frame_lock:
+        frame = owner.latest_frame
+      if frame is not None and frame[0] != last_owner_id:
+        last_owner_id = frame[0]
+        deadline = time.monotonic() + 5
+        with self.frame_lock:
+          self.latest_frame = (self.cur_frame_id, frame[1], frame[2], frame[3])
+          self.cur_frame_id += 1
+      elif time.monotonic() > deadline:
+        raise RuntimeError(f"Timed out waiting for shared {self.cam_type_state} frame")
+      else:
+        time.sleep(0.005)
 
   def read_macos_frame(self):
     if self.macos_backend == 'ffmpeg':

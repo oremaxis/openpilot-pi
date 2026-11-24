@@ -25,6 +25,23 @@ if WIDE_CAM:
 if DRIVER_CAM:
   CAMERAS.append(CameraType("cabinCameraState", VisionStreamType.VISION_STREAM_CABIN, DRIVER_CAM))
 
+if platform.system() == 'Darwin':
+  # Per-device selection for identical-name USB cameras: set ROAD_CAM_UID /
+  # WIDE_CAM_UID / DRIVER_CAM_UID to a substring of the device uniqueID
+  # (for example 0x1442). The same physical camera may serve narrow + wide.
+  def _with_uid(uid):
+    return f"{NARROW_ROAD_CAM}|{uid}" if uid else NARROW_ROAD_CAM
+
+  _road_uid = os.getenv("ROAD_CAM_UID")
+  _wide_uid = os.getenv("WIDE_CAM_UID")
+  _driver_uid = os.getenv("DRIVER_CAM_UID")
+  if _road_uid or _wide_uid or _driver_uid:
+    CAMERAS = [CameraType("narrowRoadCameraState", VisionStreamType.VISION_STREAM_NARROW_ROAD, _with_uid(_road_uid))]
+    if _wide_uid:
+      CAMERAS.append(CameraType("wideRoadCameraState", VisionStreamType.VISION_STREAM_WIDE_ROAD, _with_uid(_wide_uid)))
+    if _driver_uid:
+      CAMERAS.append(CameraType("cabinCameraState", VisionStreamType.VISION_STREAM_CABIN, _with_uid(_driver_uid)))
+
 class Camerad:
   def __init__(self):
     self.pm = messaging.PubMaster([c.msg_name for c in CAMERAS])

@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <signal.h>
 #include <unistd.h>
@@ -142,20 +143,28 @@ void stop(int) {
 
 @end
 
+AVCaptureDeviceFormat *find_format(AVCaptureDevice *device);
+
 AVCaptureDevice *find_camera() {
   if (@available(macOS 14.0, *)) {
     AVCaptureDeviceDiscoverySession *discovery = [AVCaptureDeviceDiscoverySession
       discoverySessionWithDeviceTypes:@[AVCaptureDeviceTypeExternal]
       mediaType:AVMediaTypeVideo
       position:AVCaptureDevicePositionUnspecified];
+    const char *uid_env = std::getenv("WEBCAM_UID");
+    NSString *uid_want = uid_env != nullptr ? [NSString stringWithUTF8String:uid_env] : nil;
     AVCaptureDevice *selected = nil;
     for (AVCaptureDevice *device in discovery.devices) {
       if ([device.localizedName isEqualToString:[NSString stringWithUTF8String:kCameraName]] && device.transportType == kIOAudioDeviceTransportTypeUSB) {
-        if (selected != nil) {
-          std::fprintf(stderr, "webcam: multiple USB cameras named %s\n", kCameraName);
-          return nil;
+        if (uid_want != nil && ![device.uniqueID containsString:uid_want]) {
+          continue;
         }
-        selected = device;
+        if (find_format(device) != nil) {
+          return device;
+        }
+        if (selected == nil) {
+          selected = device;
+        }
       }
     }
     return selected;
@@ -181,13 +190,27 @@ int main() {
     signal(SIGTERM, stop);
     signal(SIGPIPE, SIG_DFL);
 
+    AVAuthorizationStatus auth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    std::fprintf(stderr, "webcam: camera authorization status=%ld\n", (long)auth);
+    if (auth == AVAuthorizationStatusNotDetermined) {
+      dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+      [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+        std::fprintf(stderr, "webcam: camera access granted=%d\n", granted ? 1 : 0);
+        dispatch_semaphore_signal(sem);
+      }];
+      dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+      auth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+      std::fprintf(stderr, "webcam: camera authorization status after request=%ld\n", (long)auth);
+    }
+
     AVCaptureDevice *device = find_camera();
     if (device == nil) {
       std::fprintf(stderr, "webcam: required USB camera %s is unavailable\n", kCameraName);
       return 1;
     }
+    const bool default_format = std::getenv("WEBCAM_DEFAULT_FORMAT") != nullptr;
     AVCaptureDeviceFormat *format = find_format(device);
-    if (format == nil) {
+    if (format == nil && !default_format) {
       std::fprintf(stderr, "webcam: %s does not support %dx%d@%d\n", kCameraName, kWidth, kHeight, kFps);
       return 1;
     }
@@ -206,20 +229,27 @@ int main() {
     }
     [session beginConfiguration];
     [session addInput:input];
-    if (![session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
-      std::fprintf(stderr, "webcam: capture session cannot produce %dx%d\n", kWidth, kHeight);
-      return 1;
+    if (default_format) {
+      const CMVideoDimensions dd = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
+      std::fprintf(stderr, "webcam: device default format is %dx%d\n", dd.width, dd.height);
+    } else {
+      if (![session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
+        std::fprintf(stderr, "webcam: capture session cannot produce %dx%d\n", kWidth, kHeight);
+        return 1;
+      }
+      session.sessionPreset = AVCaptureSessionPreset1280x720;
     }
-    session.sessionPreset = AVCaptureSessionPreset1280x720;
     [session addOutput:output];
     [session commitConfiguration];
     if (![device lockForConfiguration:&error]) {
       std::fprintf(stderr, "webcam: cannot configure %s: %s\n", kCameraName, error.localizedDescription.UTF8String);
       return 1;
     }
-    device.activeFormat = format;
-    device.activeVideoMinFrameDuration = CMTimeMake(1, kFps);
-    device.activeVideoMaxFrameDuration = CMTimeMake(1, kFps);
+    if (!default_format) {
+      device.activeFormat = format;
+      device.activeVideoMinFrameDuration = CMTimeMake(1, kFps);
+      device.activeVideoMaxFrameDuration = CMTimeMake(1, kFps);
+    }
     output.videoSettings = @{
       (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
       (id)kCVPixelBufferWidthKey: @(kWidth),
@@ -234,9 +264,9 @@ int main() {
     std::fprintf(stderr, "webcam: started %dx%d min=%.6f max=%.6f\n", dimensions.width, dimensions.height,
                  CMTimeGetSeconds(min_duration), CMTimeGetSeconds(max_duration));
     [device unlockForConfiguration];
-    if (dimensions.width != kWidth || dimensions.height != kHeight ||
+    if (!default_format && (dimensions.width != kWidth || dimensions.height != kHeight ||
         CMTimeCompare(min_duration, CMTimeMake(1, kFps)) != 0 ||
-        CMTimeCompare(max_duration, CMTimeMake(1, kFps)) != 0) {
+        CMTimeCompare(max_duration, CMTimeMake(1, kFps)) != 0)) {
       std::fprintf(stderr, "webcam: camera did not start at %dx%d@%d\n", kWidth, kHeight, kFps);
       [session stopRunning];
       return 1;
