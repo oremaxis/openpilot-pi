@@ -77,7 +77,7 @@ class Camera:
     print(f"Opening {self.cam_type_state} at {camera_id}")
 
     # OpenCV has no V4L2 timestamp access; use V4L2 here when hardware timestamps are needed.
-    self.cap = cv.VideoCapture(camera_id)
+    self.cap = cv.VideoCapture(camera_id, cv.CAP_V4L2)
     if not self.cap.isOpened():
       raise RuntimeError(f"Failed to open {self.cam_type_state} camera {camera_id}")
 
